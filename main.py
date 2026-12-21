@@ -12,8 +12,13 @@ TELEGRAM_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN')
 CHAT_ID = "7880436708"
 LOG_FILE = "sent_logs.txt"
 
-# TỪ KHÓA CHÍNH: VINH QUANG (Không phân biệt hoa thường)
-WATCH_KEYWORD = "Vinh Quang"
+# Từ khóa khu vực (không phân biệt hoa thường)
+WATCH_KEYWORDS = ("Vinh Quang", "Tân Hà Lâm Hà", "Hoài Đức")
+
+
+def matching_areas(event):
+    event_folded = event.casefold()
+    return [keyword for keyword in WATCH_KEYWORDS if keyword.casefold() in event_folded]
 
 def send_telegram(message):
     try:
@@ -42,7 +47,7 @@ async def run():
         page = await context.new_page()
         try:
             url = "https://www.cskh.evnspc.vn/TraCuu/LichNgungGiamCungCapDien"
-            print("🚀 Bot bắt đầu tuần tra khu vực Vinh Quang...")
+            print("🚀 Bot bắt đầu tuần tra: " + ", ".join(WATCH_KEYWORDS))
             await page.goto(url, wait_until="networkidle", timeout=60000)
             
             await page.wait_for_selector("#tab-tab2")
@@ -63,18 +68,18 @@ async def run():
             
             found_count = 0
             for ev in events:
-                # Kiểm tra không phân biệt hoa thường
-                if WATCH_KEYWORD.lower() in ev.lower():
+                areas = matching_areas(ev)
+                if areas:
                     clean_ev = "KHU VỰC: " + ev.strip()
                     if is_new_event(clean_ev):
-                        msg = "🔔 <b>THÔNG BÁO CÚP ĐIỆN VINH QUANG</b>\n"
+                        msg = f"🔔 <b>THÔNG BÁO CÚP ĐIỆN: {', '.join(areas)}</b>\n"
                         msg += "📝 " + clean_ev[:1000] # Gửi đầy đủ thông tin
                         send_telegram(msg)
-                        print("✅ Đã gửi Telegram lịch mới: " + WATCH_KEYWORD)
+                        print("✅ Đã gửi Telegram lịch mới: " + ", ".join(areas))
                         found_count += 1
             
             if found_count == 0:
-                print("🏁 Quét xong: Vinh Quang hiện tại bình yên, không có lịch cúp.")
+                print("🏁 Quét xong: không có lịch cúp điện mới khớp từ khóa.")
             else:
                 print("🏁 Đã xử lý xong " + str(found_count) + " thông báo mới.")
 
