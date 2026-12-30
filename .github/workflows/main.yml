@@ -2,8 +2,8 @@ name: EVN Lam Ha Bot
 
 on:
   schedule:
-    # Chạy 7h sáng mỗi ngày (Giờ UTC là 00:00)
-    - cron: '0 0 * * *'
+    # Khởi động lúc 06:47 giờ Việt Nam, quét từ 07:00.
+    - cron: '47 23 * * *'
   workflow_dispatch: # Cho phép bấm nút chạy tay
 
 # Avoid overlapping manual and scheduled runs for the same branch.
@@ -19,12 +19,12 @@ jobs:
     
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
 
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.10'
 
@@ -36,6 +36,22 @@ jobs:
 
       - name: Test bot (simulated, no Telegram API)
         run: python -m unittest discover -s tests -v
+
+      - name: Chờ đến 07:00 giờ Việt Nam nếu lịch chạy sớm
+        if: github.event_name == 'schedule'
+        run: |
+          python - <<'PY'
+          import time
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+          target = now.replace(hour=7, minute=0, second=0, microsecond=0)
+          delay = (target - now).total_seconds()
+          if 0 < delay <= 13 * 60:
+              print(f"Chờ {delay:.1f} giây đến 07:00.", flush=True)
+              time.sleep(delay)
+          PY
 
       - name: Run Bot
         id: run_bot
