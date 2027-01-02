@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -67,6 +67,85 @@ class BotTests(unittest.TestCase):
 
     def logs(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_empty_result_fails_without_sending(self):
+        for content in (None, "", " \n\t\xa0"):
+            with self.subTest(content=content), self.assertRaisesRegex(RuntimeError, "EVN_EMPTY"):
+                main.process_events(content)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
+    def test_bad_format_fails_before_any_delivery(self):
+        for content in ([], "Đang tải...", "Địa bàn: Vinh Quang", "KHU VỰC:  ",
+                        event("Hoài Đức") + "\nKHU VỰC:\n", "Không có lịch cúp điện. Lỗi tải"):
+            with self.subTest(content=content), self.assertRaisesRegex(RuntimeError, "EVN_FORMAT_ERROR"):
+                main.process_events(content)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
+    def test_explicit_no_schedule_is_success(self):
+        for notice in (" KHÔNG CÓ LỊCH\nngừng giảm cung cấp điện. ",
+                       "Không có lịch ngừng cung cấp điện", "Không có lịch cúp điện!"):
+            self.assertEqual(main.process_events(notice), 0)
+        self.assertEqual(self.output.getvalue().count("status=NO_SCHEDULE"), 3)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
+    def test_heading_is_not_an_event_and_unwatched_areas_are_counted(self):
+        content = "Hoài Đức\n" + event("Đà Lạt") + "\n" + event("Bảo Lộc")
+        self.assertEqual(main.process_events(content), 0)
+        self.assertIn("status=NO_MATCH", self.output.getvalue())
+        self.assertIn("total=2 matched=0 history=0 repeated=0 new=0", self.output.getvalue())
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
+    def test_only_history_and_repeats(self):
+        old = event("Vinh Quang")
+        self.log.write_text(legacy_hash(old) + "\n")
+        self.assertEqual(main.process_events("\n".join([old, old, event("Khác")])), 0)
+        self.assertIn("status=ALREADY_SENT", self.output.getvalue())
+        self.assertIn("total=3 matched=2 history=1 repeated=1 new=0", self.output.getvalue())
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [legacy_hash(old)])
+
+    def test_mixed_counts_and_no_raw_evn_dump(self):
+        old, new = event("Tân Hà Lâm Hà"), event("Hoài Đức", "PRIVATE_DETAIL")
+        self.log.write_text(legacy_hash(old) + "\n")
+        self.respond(FakeResponse({"ok": True}))
+        self.assertEqual(main.process_events("\n".join([old, new, new, event("Khác")])), 1)
+        output = self.output.getvalue()
+        self.assertIn("status=SENT", output)
+        self.assertIn("total=4 matched=3 history=1 repeated=1 new=1 sent=1 failed=0", output)
+        self.assertNotIn("PRIVATE_DETAIL", output)
+        self.assertEqual(self.logs(), [legacy_hash(old), legacy_hash(new)])
+        self.assertEqual(self.urlopen.call_count, 1)
+
+    def test_failed_delivery_is_not_no_new_schedule(self):
+        self.respond(FakeResponse({"ok": True}), http_error(400))
+        first, second = event("Hoài Đức"), event("Vinh Quang")
+        with self.assertRaisesRegex(RuntimeError, "chưa gửi"):
+            main.process_events("\n".join([first, second, second]))
+        self.assertIn("status=TELEGRAM_FAILED", self.output.getvalue())
+        self.assertIn("history=0 repeated=1 new=2 sent=1 failed=1", self.output.getvalue())
+        self.assertEqual(self.logs(), [legacy_hash(first)])
+
+    def test_result_table_timeout_distinguishes_blank_from_unavailable(self):
+        api = MagicMock(TimeoutError=TimeoutError)
+        browser = AsyncMock()
+        page = browser.new_context.return_value.new_page.return_value
+        driver = api.async_playwright.return_value.__aenter__.return_value
+        driver.chromium.launch = AsyncMock(return_value=browser)
+        page.locator = MagicMock()
+        with patch.dict("sys.modules", {"playwright.async_api": api}), patch("asyncio.sleep"):
+            for texts, code in [(["  "], "EVN_EMPTY"), ([], "EVN_UNAVAILABLE"),
+                                (["hidden"], "EVN_UNAVAILABLE")]:
+                page.wait_for_selector.side_effect = [None, TimeoutError()]
+                page.locator.return_value.all_text_contents = AsyncMock(return_value=texts)
+                with self.subTest(texts=texts), self.assertRaisesRegex(RuntimeError, code):
+                    asyncio.run(main.run())
+        self.assertEqual(browser.close.await_count, 3)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
 
     def test_all_three_areas_and_ignore_unmatched(self):
         events = [event("VINH QUANG"), event("tân hà lâm hà"), event("Hoài Đức")]

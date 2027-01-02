@@ -111,18 +111,51 @@ def record_event(content):
         f.write(event_hash(content) + "\n")
 
 
+def parse_evn_events(content):
+    """Validate the result before sending anything. Keep original text for hashes."""
+    if content is not None and not isinstance(content, str):
+        raise RuntimeError("EVN_FORMAT_ERROR: Kết quả không phải văn bản.")
+    if not content or not content.strip():
+        raise RuntimeError("EVN_EMPTY: Bảng kết quả trống, chưa xác định được lịch.")
+
+    # A heading before the first marker is not an event, even if it names an area.
+    events = content.split("KHU VỰC:")[1:]
+    if not events:
+        # Only accept an explicit, whole-table notice. Never infer this from a blank.
+        message = " ".join(content.casefold().split()).rstrip(".!")
+        if message in {
+            "không có lịch ngừng giảm cung cấp điện",
+            "không có lịch ngừng cung cấp điện",
+            "không có lịch cúp điện",
+        }:
+            return []
+    if not events or any(not ev.strip() for ev in events):
+        raise RuntimeError(
+            "EVN_FORMAT_ERROR: Thiếu nhãn KHU VỰC: hoặc mục trống "
+            f"(chars={len(content)}, total={len(events)})."
+        )
+    return events
+
+
 def process_events(content):
+    events = parse_evn_events(content)
     sent_count = failed_count = 0
-    attempted = set()
-    for ev in content.split("KHU VỰC:"):
+    matched = history = repeated = 0
+    seen = set()
+    for ev in events:
         areas = matching_areas(ev)
         if not areas:
             continue
+        matched += 1
         clean_ev = "KHU VỰC: " + ev.strip()
         key = event_hash(clean_ev)
-        if key in attempted or not is_new_event(clean_ev):
+        if key in seen:
+            repeated += 1
             continue
-        attempted.add(key)
+        seen.add(key)
+        if not is_new_event(clean_ev):
+            history += 1
+            continue
         msg = f"🔔 <b>THÔNG BÁO CÚP ĐIỆN: {', '.join(areas)}</b>\n"
         msg += "📝 " + html.escape(clean_ev[:1000])
         if send_telegram(msg):
@@ -132,7 +165,22 @@ def process_events(content):
         else:
             failed_count += 1
 
-    print(f"🏁 Quét xong: {sent_count} thông báo thành công, {failed_count} thất bại.")
+    if failed_count:
+        status = "TELEGRAM_FAILED (có lịch chưa gửi được)"
+    elif sent_count:
+        status = "SENT (đã gửi lịch mới)"
+    elif history:
+        status = "ALREADY_SENT (đã gửi tất cả lịch khớp từ trước)"
+    elif events:
+        status = "NO_MATCH (không có lịch thuộc khu vực theo dõi)"
+    else:
+        status = "NO_SCHEDULE (EVN thông báo không có lịch)"
+    print(
+        f"🏁 Quét xong: {sent_count} thông báo thành công, {failed_count} thất bại. "
+        f"status={status} chars={len(content)} total={len(events)} matched={matched} "
+        f"history={history} repeated={repeated} new={sent_count + failed_count} "
+        f"sent={sent_count} failed={failed_count}"
+    )
     if failed_count:
         raise RuntimeError("Có thông báo chưa gửi; không ghi lịch sử cho các thông báo đó.")
     return sent_count
@@ -141,7 +189,7 @@ def process_events(content):
 async def run():
     if not TELEGRAM_TOKEN:
         raise RuntimeError("Chưa cấu hình TELEGRAM_BOT_TOKEN.")
-    from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -163,11 +211,16 @@ async def run():
             await page.select_option("#idDienLuc", "PB0306")
             
             target_id = "#idThongTinLichNgungGiamMaDonVi"
-            await page.wait_for_selector(target_id)
-            await asyncio.sleep(5) 
-
-            # Hốt sạch dữ liệu bảng để tránh sót lịch
-            content = await page.inner_text(target_id)
+            try:
+                await page.wait_for_selector(target_id)
+                await asyncio.sleep(5)
+                content = await page.inner_text(target_id)
+            except PlaywrightTimeoutError as exc:
+                # An empty container can have zero height and never become visible.
+                texts = await page.locator(target_id).all_text_contents()
+                if len(texts) == 1 and not texts[0].strip():
+                    raise RuntimeError("EVN_EMPTY: Bảng kết quả vẫn trống sau khi chờ.") from exc
+                raise RuntimeError("EVN_UNAVAILABLE: Hết thời gian chờ bảng kết quả.") from exc
             process_events(content)
         finally:
             await browser.close()
