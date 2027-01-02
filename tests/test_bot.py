@@ -91,6 +91,28 @@ class BotTests(unittest.TestCase):
         self.urlopen.assert_not_called()
         self.assertEqual(self.logs(), [])
 
+    def test_lam_ha_dated_notice_from_evn(self):
+        notice = ("HIỆN TẠI ĐIỆN LỰC ĐIỆN LỰC LÂM HÀ\n"
+                  "KHÔNG CÓ LỊCH NGỪNG GIẢM CUNG CẤP ĐIỆN\n\n"
+                  "TỪ NGÀY 02-01-2027\nĐẾN NGÀY 06-01-2027")
+        self.assertEqual(len(notice), 112)
+        self.assertEqual(main.process_events(notice), 0)
+        self.assertIn("status=NO_SCHEDULE", self.output.getvalue())
+        self.assertEqual(main.process_events(notice.replace("ĐIỆN LỰC ", "", 1).lower()), 0)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
+    def test_invalid_dated_notice_does_not_hide_errors(self):
+        notice = ("Hiện tại Điện lực Lâm Hà không có lịch ngừng giảm cung cấp điện "
+                  "từ ngày 02-01-2027 đến ngày 06-01-2027")
+        for bad in (notice.replace("Lâm Hà", "Đà Lạt"), notice + " Lỗi tải",
+                    notice.replace("06-01", "31-02"), notice.replace("06-01", "01-01"),
+                    notice.removesuffix("06-01-2027")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "EVN_FORMAT_ERROR"):
+                main.process_events(bad)
+        self.urlopen.assert_not_called()
+        self.assertEqual(self.logs(), [])
+
     def test_heading_is_not_an_event_and_unwatched_areas_are_counted(self):
         content = "Hoài Đức\n" + event("Đà Lạt") + "\n" + event("Bảo Lộc")
         self.assertEqual(main.process_events(content), 0)

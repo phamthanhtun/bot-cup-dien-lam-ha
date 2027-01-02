@@ -1,4 +1,6 @@
 import os
+import re
+from datetime import datetime
 import asyncio
 import html
 import http.client
@@ -129,6 +131,20 @@ def parse_evn_events(content):
             "không có lịch cúp điện",
         }:
             return []
+        # EVNSPC may repeat "Điện lực" before the unit name.
+        notice = re.fullmatch(
+            r"hiện tại điện lực (?:điện lực )?lâm hà "
+            r"không có lịch ngừng giảm cung cấp điện "
+            r"từ ngày ([0-9]{2}-[0-9]{2}-[0-9]{4}) đến ngày ([0-9]{2}-[0-9]{2}-[0-9]{4})",
+            message,
+        )
+        if notice:
+            try:
+                start, end = (datetime.strptime(d, "%d-%m-%Y") for d in notice.groups())
+            except ValueError as exc:
+                raise RuntimeError("EVN_FORMAT_ERROR: Ngày tra cứu không hợp lệ.") from exc
+            if start <= end:
+                return []
     if not events or any(not ev.strip() for ev in events):
         raise RuntimeError(
             "EVN_FORMAT_ERROR: Thiếu nhãn KHU VỰC: hoặc mục trống "
